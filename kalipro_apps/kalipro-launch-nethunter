@@ -1,0 +1,9 @@
+#!/bin/bash
+unset DBUS_SESSION_BUS_ADDRESS
+export XDG_RUNTIME_DIR=/run/user/1000
+export WAYLAND_DISPLAY=wayland-0
+export GDK_BACKEND=wayland
+export GSK_RENDERER=cairo
+export HOME=/root
+cd /usr/lib/in.fossfrog.nethunter || exit 1
+exec python3 nethunter.py "$@"

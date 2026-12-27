@@ -2,6 +2,10 @@
 
 Native **Kali Linux NetHunter Pro + Phosh** running directly on the **Samsung Galaxy A52s 5G** (Snapdragon 778G / SM7325) on top of a custom-patched Linux `5.4.302` kernel (`LineageOS/android_kernel_samsung_sm7325`) with a custom Netfilter kernel module and 1-click privacy/security launchers.
 
+> **Full Step-by-Step Installation Guide (including `systemd 257` downgrade, ext4 fixes, `bwrap` wrapper, Wi-Fi, battery & 1-tap launchers):** [docs/INSTALL.md](./docs/INSTALL.md)
+>
+> **Prebuilt Boot Images, Kernel Modules & SHA256 Checksums:** [GitHub Release `v1.0-a52sxq`](https://github.com/lintexz/lintexzhunter-a52sxq/releases/tag/v1.0-a52sxq)
+
 ## Repository Contents
 
 - `patches/0001-kalipro-a52sxq-kernel.patch` — Kernel patches applied on top of `LineageOS/android_kernel_samsung_sm7325`:

@@ -12,7 +12,7 @@ ALLOWED_SERVICES = {"login", "phosh", "gdm-password", "polkit-1"}
 
 
 def main():
-    svc = os.environ.get("PAM_SERVICE", "")
+    svc = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("PAM_SERVICE", "")
     if svc not in ALLOWED_SERVICES:
         return 0
     if not os.path.exists(CFG):
