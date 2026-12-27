@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Helper to safely store salted PBKDF2 hash of the Duress PIN (root only)."""
+import hashlib
+import json
+import os
+import secrets
+import sys
+
+if len(sys.argv) < 3:
+    print("Usage: kalipro-duress-set <pin> <decoy|wipe>", file=sys.stderr)
+    sys.exit(1)
+
+pin = sys.argv[1].encode("utf-8")
+mode = sys.argv[2]
+if mode not in ("decoy", "wipe"):
+    print("Mode must be decoy or wipe", file=sys.stderr)
+    sys.exit(1)
+
+salt = secrets.token_bytes(16)
+iters = 200000
+digest = hashlib.pbkdf2_hmac("sha256", pin, salt, iters)
+
+os.makedirs("/etc/kalipro", exist_ok=True)
+cfg = "/etc/kalipro/duress.json"
+with open(cfg, "w", encoding="utf-8") as f:
+    json.dump({"salt": salt.hex(), "hash": digest.hex(), "iters": iters, "mode": mode}, f)
+os.chmod(cfg, 0o600)
+print(f"OK: Duress PIN saved (mode={mode})")

@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""1-click Location Spoofer for KaliPro (GeoClue2 static source + timezone)."""
+import json
+import os
+import random
+import subprocess
+import sys
+
+PRESETS = {
+    "tokio":     ("Tokio (JP)",       35.6762,  139.6503, 40.0, 50.0, "Asia/Tokyo"),
+    "newyork":   ("New York (US)",    40.7128,  -74.0060, 10.0, 50.0, "America/New_York"),
+    "reykjavik": ("Reykjavík (IS)",   64.1466,  -21.9426, 20.0, 50.0, "Atlantic/Reykjavik"),
+    "zurich":    ("Zürich (CH)",      47.3769,    8.5417, 408.0, 50.0, "Europe/Zurich"),
+    "sydney":    ("Sydney (AU)",     -33.8688,  151.2093, 25.0, 50.0, "Australia/Sydney"),
+    "london":    ("Londýn (GB)",      51.5072,   -0.1276, 11.0, 50.0, "Europe/London"),
+    "singapore": ("Singapur (SG)",     1.3521,  103.8198, 15.0, 50.0, "Asia/Singapore"),
+}
+
+GEO_FILE = "/etc/geolocation"
+STATE_FILE = "/etc/kalipro/spoof_location.json"
+
+
+def notify(title, body):
+    subprocess.run(
+        [
+            "runuser", "-u", "kali", "--",
+            "env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+            "python3", "-c",
+            'import gi,sys; gi.require_version("Notify","0.7"); '
+            'from gi.repository import Notify; Notify.init("KaliPro"); '
+            'Notify.Notification.new(sys.argv[1], sys.argv[2], "find-location").show()',
+            title, body,
+        ],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def apply_location(label, lat, lon, alt, acc, tz):
+    os.makedirs("/etc/kalipro", exist_ok=True)
+    # GeoClue2 static source format (lat, lon, altitude, accuracy)
+    with open(GEO_FILE, "w", encoding="utf-8") as f:
+        f.write(f"{lat:.6f}\n{lon:.6f}\n{alt:.1f}\n{acc:.1f}\n")
+    os.chmod(GEO_FILE, 0o644)
+
+    if tz:
+        subprocess.run(["timedatectl", "set-timezone", tz], check=False)
+
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump({"label": label, "lat": lat, "lon": lon, "alt": alt, "acc": acc, "tz": tz}, f)
+
+    subprocess.run(["systemctl", "try-restart", "--no-block", "geoclue"], check=False, timeout=5)
+    notify("Lokace změněna", f"{label}\n{lat:.4f}, {lon:.4f} ({tz})")
+    print(f"OK: {label} ({lat:.4f}, {lon:.4f}) tz={tz}")
+
+
+def restore_real():
+    if os.path.exists(GEO_FILE):
+        os.remove(GEO_FILE)
+    if os.path.exists(STATE_FILE):
+        os.remove(STATE_FILE)
+    subprocess.run(["timedatectl", "set-timezone", "Europe/Prague"], check=False)
+    subprocess.run(["systemctl", "try-restart", "--no-block", "geoclue"], check=False, timeout=5)
+    notify("Lokace obnovena", "Statické podvržení odstraněno (Europe/Prague).")
+    print("OK: restored")
+
+
+def randomize_location():
+    key = random.choice(list(PRESETS.keys()))
+    label, lat, lon, alt, acc, tz = PRESETS[key]
+    lat += random.uniform(-0.08, 0.08)
+    lon += random.uniform(-0.08, 0.08)
+    apply_location(f"{label} (náhodně)", lat, lon, alt, acc, tz)
+
+
+def main():
+    if len(sys.argv) >= 2:
+        cmd = sys.argv[1]
+        if cmd == "--random":
+            randomize_location()
+            return
+        if cmd == "--restore":
+            restore_real()
+            return
+        if cmd == "--preset" and len(sys.argv) >= 3 and sys.argv[2] in PRESETS:
+            apply_location(*PRESETS[sys.argv[2]])
+            return
+        if cmd == "--status":
+            if os.path.exists(STATE_FILE):
+                print(open(STATE_FILE).read())
+            else:
+                print('{"label": "Reálná"}')
+            return
+    # Default 1-click toggle: cycle/random if run without args
+    randomize_location()
+
+
+if __name__ == "__main__":
+    main()

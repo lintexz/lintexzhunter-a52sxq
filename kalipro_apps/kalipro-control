@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""KaliPro Control — Native GTK4 + libadwaita mobile hub for A52s 5G."""
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk
+
+SUDO = ["sudo", "-n"] if os.geteuid() != 0 else []
+
+
+def run_cmd(args):
+    try:
+        out = subprocess.check_output(SUDO + args, stderr=subprocess.STDOUT, text=True, timeout=15)
+        return out.strip()
+    except Exception as e:
+        return str(e)
+
+
+def tor_is_on():
+    return run_cmd(["/usr/local/sbin/kalipro-tor-toggle", "status"]) == "on"
+
+
+def read_kernel_status():
+    try:
+        return open("/proc/kalipro/status").read().strip().replace("\n", " | ")
+    except Exception:
+        return "kalipro_ctrl nenačten"
+
+
+class KaliProWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="KaliPro Control", default_width=360, default_height=700)
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+
+        scroll = Gtk.ScrolledWindow()
+        page = Adw.PreferencesPage()
+        scroll.set_child(page)
+        toolbar.set_content(scroll)
+        self.set_content(toolbar)
+
+        # --- Group 0: Wi-Fi (built-in nmcli picker) ---
+        g_wifi = Adw.PreferencesGroup(title="Wi-Fi (WCN6750)", description="Rychlé připojení k síti bez gnome-control-center")
+        self.wifi_status = Adw.ActionRow(title="Stav Wi-Fi", subtitle="Načítám…")
+        b_scan = Gtk.Button(label="Skenovat", valign=Gtk.Align.CENTER)
+        b_scan.connect("clicked", lambda _b: self.refresh_wifi(rescan=True))
+        self.wifi_status.add_suffix(b_scan)
+        g_wifi.add(self.wifi_status)
+        self.wifi_pass = Adw.PasswordEntryRow(title="Heslo k Wi-Fi (pro WPA)")
+        g_wifi.add(self.wifi_pass)
+        self.wifi_rows = []
+        self.g_wifi = g_wifi
+        page.add(g_wifi)
+
+        # --- Group 1: Privacy & Tor ---
+        g_priv = Adw.PreferencesGroup(title="Soukromí a síť", description="Transparentní Tor + kernel kill-switch")
+        self.tor_row = Adw.SwitchRow(title="Tor Shield (1-Click)", subtitle="Veškerý provoz přes Tor (USB SSH zůstává)")
+        self.tor_row.set_active(tor_is_on())
+        self.tor_row.connect("notify::active", self.on_tor_toggled)
+        g_priv.add(self.tor_row)
+
+        self.kern_row = Adw.ActionRow(title="Kernel modul", subtitle=read_kernel_status())
+        g_priv.add(self.kern_row)
+        page.add(g_priv)
+
+        # --- Group 2: Location Spoof ---
+        g_loc = Adw.PreferencesGroup(title="Změna lokace (GeoClue2 + časové pásmo)")
+        for key, label in [
+            ("tokio", "Tokio (JP)"),
+            ("newyork", "New York (US)"),
+            ("reykjavik", "Reykjavík (IS)"),
+            ("zurich", "Zürich (CH)"),
+            ("sydney", "Sydney (AU)"),
+            ("london", "Londýn (GB)"),
+        ]:
+            row = Adw.ActionRow(title=label)
+            btn = Gtk.Button(label="Nastavit", valign=Gtk.Align.CENTER)
+            btn.connect("clicked", lambda _b, k=key: self.set_loc(["--preset", k]))
+            row.add_suffix(btn)
+            g_loc.add(row)
+
+        row_rand = Adw.ActionRow(title="Náhodná lokace")
+        b_rand = Gtk.Button(label="Přepnout", valign=Gtk.Align.CENTER)
+        b_rand.connect("clicked", lambda _b: self.set_loc(["--random"]))
+        row_rand.add_suffix(b_rand)
+        g_loc.add(row_rand)
+
+        row_rest = Adw.ActionRow(title="Obnovit reálnou lokaci")
+        b_rest = Gtk.Button(label="Obnovit", valign=Gtk.Align.CENTER)
+        b_rest.connect("clicked", lambda _b: self.set_loc(["--restore"]))
+        row_rest.add_suffix(b_rest)
+        g_loc.add(row_rest)
+        page.add(g_loc)
+
+        # --- Group 3: Duress PIN ---
+        g_pin = Adw.PreferencesGroup(title="Falešný PIN (Duress)", description="Při zadání na lockscreenu")
+        self.pin_entry = Adw.PasswordEntryRow(title="Nový falešný PIN")
+        g_pin.add(self.pin_entry)
+        self.mode_row = Adw.ComboRow(title="Akce při zadání")
+        self.mode_row.set_model(Gtk.StringList.new(["decoy (vypnout Tor + historie)", "wipe (OKAMŽITÝ WIPE)"]))
+        g_pin.add(self.mode_row)
+        btn_save_pin = Gtk.Button(label="Uložit falešný PIN", margin_top=6)
+        btn_save_pin.connect("clicked", self.on_save_pin)
+        g_pin.add(btn_save_pin)
+        page.add(g_pin)
+
+        # --- Group 4: Panic Wipe ---
+        g_wipe = Adw.PreferencesGroup(title="Nouzové vymazání")
+        btn_wipe = Gtk.Button(label="PANIC WIPE (smazat data a vypnout)", margin_top=6)
+        btn_wipe.add_css_class("destructive-action")
+        btn_wipe.connect("clicked", self.on_wipe)
+        g_wipe.add(btn_wipe)
+        page.add(g_wipe)
+
+        GLib.timeout_add_seconds(5, self.refresh_status)
+        GLib.idle_add(lambda: self.refresh_wifi(rescan=False) or False)
+
+    def refresh_wifi(self, rescan=False):
+        def worker():
+            import re
+            try:
+                if rescan:
+                    subprocess.run(
+                        ["nmcli", "dev", "wifi", "rescan", "ifname", "wlan0"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+                    )
+                st_raw = subprocess.check_output(
+                    ["nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS", "dev", "show", "wlan0"],
+                    stderr=subprocess.DEVNULL, text=True, timeout=5,
+                ).strip()
+                out = subprocess.check_output(
+                    ["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "ifname", "wlan0"],
+                    stderr=subprocess.DEVNULL, text=True, timeout=8,
+                )
+            except Exception as e:
+                GLib.idle_add(self.wifi_status.set_subtitle, f"Chyba: {e}")
+                return
+
+            info = {}
+            for line in st_raw.splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    info[k] = v.strip()
+            conn = info.get("GENERAL.CONNECTION", "")
+            ip4 = info.get("IP4.ADDRESS[1]", "") or info.get("IP4.ADDRESS", "")
+            state = info.get("GENERAL.STATE", "")
+            if conn and conn != "--":
+                state_txt = f"Připojeno: {conn}" + (f" ({ip4.split('/')[0]})" if ip4 else "")
+            elif "disconnected" in state:
+                state_txt = "Odpojeno (vyber síť níže)"
+            else:
+                state_txt = state or "Neznámý stav"
+
+            nets = []
+            seen = set()
+            for line in out.splitlines():
+                parts = re.split(r"(?<!\\):", line)
+                if len(parts) < 4:
+                    continue
+                in_use = parts[0].strip()
+                ssid = parts[1].replace("\\:", ":").strip()
+                sig = parts[2].strip()
+                sec = parts[3].replace("\\:", ":").strip()
+                if not ssid or ssid in seen:
+                    continue
+                seen.add(ssid)
+                nets.append((in_use == "*", ssid, sig, sec))
+            nets.sort(key=lambda x: (not x[0], -int(x[2]) if x[2].isdigit() else 0))
+
+            def apply_ui():
+                self.wifi_status.set_subtitle(state_txt)
+                for r in self.wifi_rows:
+                    self.g_wifi.remove(r)
+                self.wifi_rows.clear()
+                if not nets:
+                    row = Adw.ActionRow(title="Žádné sítě nenalezeny", subtitle="Klepni na Skenovat")
+                    self.g_wifi.add(row)
+                    self.wifi_rows.append(row)
+                for active, ssid, sig, sec in nets[:10]:
+                    title = f"✓ {ssid}" if active else ssid
+                    row = Adw.ActionRow(title=title, subtitle=f"Signál {sig}% · {sec or 'otevřená'}")
+                    btn = Gtk.Button(label="Odpojit" if active else "Připojit", valign=Gtk.Align.CENTER)
+                    btn.connect("clicked", lambda _b, s=ssid, a=active: self.toggle_wifi(s, a))
+                    row.add_suffix(btn)
+                    self.g_wifi.add(row)
+                    self.wifi_rows.append(row)
+                return False
+
+            GLib.idle_add(apply_ui)
+
+        import threading
+        threading.Thread(target=worker, daemon=True).start()
+
+    def toggle_wifi(self, ssid, disconnect=False):
+        pw = self.wifi_pass.get_text()
+        self.wifi_status.set_subtitle(f"{'Odpojuji' if disconnect else 'Připojuji'}: {ssid}…")
+        def worker():
+            try:
+                if disconnect:
+                    subprocess.run(["nmcli", "dev", "disconnect", "wlan0"], check=False, timeout=10)
+                else:
+                    cmd = ["nmcli", "dev", "wifi", "connect", ssid, "ifname", "wlan0"]
+                    if pw:
+                        cmd += ["password", pw]
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+                    if r.returncode != 0:
+                        msg = (r.stderr or r.stdout).strip().splitlines()[-1][:80]
+                        GLib.idle_add(self.wifi_status.set_subtitle, f"Chyba: {msg}")
+                        return
+                GLib.idle_add(lambda: self.refresh_wifi(rescan=False) or False)
+            except Exception as e:
+                GLib.idle_add(self.wifi_status.set_subtitle, f"Chyba: {e}")
+        import threading
+        threading.Thread(target=worker, daemon=True).start()
+
+    def refresh_status(self):
+        self.kern_row.set_subtitle(read_kernel_status())
+        return True
+
+    def on_tor_toggled(self, row, _param):
+        action = "on" if row.get_active() else "off"
+        subprocess.Popen(SUDO + ["/usr/local/sbin/kalipro-tor-toggle", action])
+        GLib.timeout_add(1500, self.refresh_status)
+
+    def set_loc(self, args):
+        subprocess.Popen(SUDO + ["/usr/local/sbin/kalipro-location-spoof"] + args)
+
+    def on_save_pin(self, _btn):
+        pin = self.pin_entry.get_text().strip()
+        if len(pin) < 4:
+            self.pin_entry.set_title("PIN musí mít aspoň 4 znaky")
+            return
+        mode = "wipe" if self.mode_row.get_selected() == 1 else "decoy"
+        subprocess.Popen(SUDO + ["/usr/local/sbin/kalipro-duress-set", pin, mode])
+        self.pin_entry.set_text("")
+        self.pin_entry.set_title(f"Falešný PIN uložen ({mode})")
+
+    def on_wipe(self, _btn):
+        subprocess.Popen(SUDO + ["/usr/local/sbin/kalipro-panic-wipe"])
+
+
+class KaliProApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="org.kalipro.control")
+
+    def do_activate(self):
+        win = KaliProWindow(self)
+        win.present()
+
+
+if __name__ == "__main__":
+    KaliProApp().run(sys.argv)

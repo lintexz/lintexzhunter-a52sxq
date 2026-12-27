@@ -1,0 +1,36 @@
+# Build outputs & large images
+out/
+out_modules/
+kalipro_out/
+kalipro_initramfs/
+debug_out/
+debug_initramfs/
+kali_nethunterpro/
+unpacked/
+stock_ref/
+tools/
+
+# Device backups & sensitive partitions (NEVER commit)
+phone_backup/
+*.img
+*.bin
+*.tar
+*.tar.gz
+*.xz
+*.lz4
+
+# Kernel build artifacts
+*.o
+*.ko
+*.mod
+*.mod.c
+*.order
+*.symvers
+*.cmd
+.tmp_*
+
+# Local temp / editor files
+*.log
+.DS_Store
+__pycache__/
+*.pyc

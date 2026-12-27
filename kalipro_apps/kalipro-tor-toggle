@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1-click Tor transparent proxy + kernel Netfilter kill-switch (kalipro_ctrl.ko)
+# Safe: always exempts lo and USB rescue SSH (172.16.42.0/24).
+
+STATE_FILE="/run/kalipro-tor.state"
+TOR_UID="$(id -u debian-tor 2>/dev/null || echo 102)"
+TOR_TRANS_PORT="9040"
+TOR_DNS_PORT="5353"
+
+ensure_torrc() {
+    mkdir -p /etc/tor
+    if ! grep -q "KALIPRO_TOR_CONFIG" /etc/tor/torrc 2>/dev/null; then
+        cat >> /etc/tor/torrc << EOF
+
+# KALIPRO_TOR_CONFIG
+VirtualAddrNetworkIPv4 10.192.0.0/10
+AutomapHostsOnResolve 1
+TransPort 127.0.0.1:${TOR_TRANS_PORT}
+DNSPort 127.0.0.1:${TOR_DNS_PORT}
+ClientUseIPv6 0
+EOF
+    fi
+}
+
+notify() {
+    local title="$1" body="$2"
+    if command -v runuser >/dev/null 2>&1; then
+        runuser -u kali -- env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+            python3 -c 'import gi,sys; gi.require_version("Notify","0.7"); from gi.repository import Notify; Notify.init("KaliPro"); Notify.Notification.new(sys.argv[1], sys.argv[2], "security-high").show()' "$title" "$body" 2>/dev/null || true
+    fi
+    echo "[$title] $body"
+}
+
+enable_tor() {
+    ensure_torrc
+    modprobe kalipro_ctrl 2>/dev/null || true
+    if [ -w /proc/kalipro/tor_uid ]; then
+        echo "$TOR_UID" > /proc/kalipro/tor_uid
+    fi
+
+    # Enable Tor daemon first
+    systemctl start tor || {
+        notify "Tor chyba" "Nepodařilo se spustit službu tor."
+        exit 1
+    }
+
+    # Apply nftables transparent proxy (preserving lo & USB SSH 172.16.42.0/24)
+    nft delete table inet kalipro_tor 2>/dev/null || true
+    nft -f - << EOF
+table inet kalipro_tor {
+    chain nat_output {
+        type nat hook output priority -100; policy accept;
+        oifname "lo" return
+        ip daddr 127.0.0.0/8 return
+        ip daddr 172.16.42.0/24 return
+        meta skuid ${TOR_UID} return
+        udp dport 53 redirect to :${TOR_DNS_PORT}
+        tcp flags syn / fin,syn,rst,ack redirect to :${TOR_TRANS_PORT}
+    }
+    chain filter_output {
+        type filter hook output priority 0; policy accept;
+        oifname "lo" accept
+        ip daddr 127.0.0.0/8 accept
+        ip daddr 172.16.42.0/24 accept
+        meta skuid ${TOR_UID} accept
+        ct state established,related accept
+        meta nfproto ipv6 drop
+        drop
+    }
+}
+EOF
+
+    if [ -w /proc/kalipro/tor_only ]; then
+        echo 1 > /proc/kalipro/tor_only
+    fi
+
+    echo "on" > "$STATE_FILE"
+    notify "Tor Shield AKTIVNÍ" "Veškerý provoz jde přes Tor + kernel kill-switch (USB SSH zachováno)."
+}
+
+disable_tor() {
+    if [ -w /proc/kalipro/tor_only ]; then
+        echo 0 > /proc/kalipro/tor_only
+    fi
+    nft delete table inet kalipro_tor 2>/dev/null || true
+    echo "off" > "$STATE_FILE"
+    notify "Tor Shield VYPNUT" "Přímé připojení obnoveno."
+}
+
+status_tor() {
+    if [ -f "$STATE_FILE" ] && [ "$(cat "$STATE_FILE")" = "on" ]; then
+        echo "on"
+    elif nft list table inet kalipro_tor >/dev/null 2>&1; then
+        echo "on"
+    else
+        echo "off"
+    fi
+}
+
+case "${1:-toggle}" in
+    on) enable_tor ;;
+    off) disable_tor ;;
+    status) status_tor ;;
+    toggle)
+        if [ "$(status_tor)" = "on" ]; then
+            disable_tor
+        else
+            enable_tor
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {on|off|toggle|status}" >&2
+        exit 1
+        ;;
+esac

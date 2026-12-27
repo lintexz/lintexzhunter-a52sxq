@@ -1,0 +1,181 @@
+diff --git a/drivers/battery/common/sec_battery.c b/drivers/battery/common/sec_battery.c
+index 856f0cf33e7b..9766dd947c0f 100755
+--- a/drivers/battery/common/sec_battery.c
++++ b/drivers/battery/common/sec_battery.c
+@@ -6102,9 +6102,9 @@ static int sec_bat_get_property(struct power_supply *psy,
+ 	case POWER_SUPPLY_PROP_CHARGE_FULL:
+ 		val->intval = battery->pdata->battery_full_capacity * 1000;
+ 		break;
+-	/* charging mode (differ from power supply) */
++	/* Standard Linux power_supply ABI expects uAh in CHARGE_NOW for UPower/Phosh */
+ 	case POWER_SUPPLY_PROP_CHARGE_NOW:
+-		val->intval = battery->charging_mode;
++		val->intval = battery->capacity * battery->pdata->battery_full_capacity * 10;
+ 		break;
+ 	case POWER_SUPPLY_PROP_CAPACITY:
+ 		if (battery->pdata->fake_capacity) {
+diff --git a/net/bluetooth/af_bluetooth.c b/net/bluetooth/af_bluetooth.c
+index 990775510700..848f7ea96a04 100755
+--- a/net/bluetooth/af_bluetooth.c
++++ b/net/bluetooth/af_bluetooth.c
+@@ -68,8 +68,8 @@ static const char *const bt_slock_key_strings[BT_MAX_PROTO] = {
+ 
+ void bt_sock_reclassify_lock(struct sock *sk, int proto)
+ {
+-	BUG_ON(!sk);
+-	BUG_ON(!sock_allow_reclassification(sk));
++	if (!sk || !sock_allow_reclassification(sk))
++		return;
+ 
+ 	sock_lock_init_class_and_name(sk,
+ 			bt_slock_key_strings[proto], &bt_slock_key[proto],
+diff --git a/net/bluetooth/hci_sock.c b/net/bluetooth/hci_sock.c
+index 04637619bcc0..98d47068773f 100755
+--- a/net/bluetooth/hci_sock.c
++++ b/net/bluetooth/hci_sock.c
+@@ -1097,7 +1097,7 @@ done:
+ 	release_sock(sk);
+ 	return err;
+ #endif
+-	return 0;
++	return -EOPNOTSUPP;
+ }
+ 
+ static int hci_sock_bind(struct socket *sock, struct sockaddr *addr,
+@@ -2064,7 +2064,6 @@ static struct proto hci_sk_proto = {
+ static int hci_sock_create(struct net *net, struct socket *sock, int protocol,
+ 			   int kern)
+ {
+-    /*
+ 	struct sock *sk;
+ 
+ 	BT_DBG("sock %p", sock);
+@@ -2089,7 +2088,6 @@ static int hci_sock_create(struct net *net, struct socket *sock, int protocol,
+ 	sk->sk_destruct = hci_sock_destruct;
+ 
+ 	bt_sock_link(&hci_sk_list, sk);
+-    */
+ 	return 0;
+ }
+ 
+diff --git a/techpack/display/msm/msm_drv.h b/techpack/display/msm/msm_drv.h
+index f919b1059f26..33b6211c8c11 100755
+--- a/techpack/display/msm/msm_drv.h
++++ b/techpack/display/msm/msm_drv.h
+@@ -1067,6 +1067,7 @@ void msm_gem_shrinker_init(struct drm_device *dev);
+ void msm_gem_shrinker_cleanup(struct drm_device *dev);
+ 
+ void msm_gem_sync(struct drm_gem_object *obj);
++void msm_gem_sync_cached(struct drm_gem_object *obj);
+ int msm_gem_mmap_obj(struct drm_gem_object *obj,
+ 			struct vm_area_struct *vma);
+ int msm_gem_mmap(struct file *filp, struct vm_area_struct *vma);
+diff --git a/techpack/display/msm/msm_gem.c b/techpack/display/msm/msm_gem.c
+index c8185bacde1b..33e3e97a5e4c 100755
+--- a/techpack/display/msm/msm_gem.c
++++ b/techpack/display/msm/msm_gem.c
+@@ -19,6 +19,7 @@
+ #include <linux/spinlock.h>
+ #include <linux/shmem_fs.h>
+ #include <linux/dma-buf.h>
++#include <linux/dma-noncoherent.h>
+ #include <linux/pfn_t.h>
+ #include <linux/ion.h>
+ 
+@@ -206,6 +207,23 @@ void msm_gem_sync(struct drm_gem_object *obj)
+ 		DRM_ERROR("failed to get aspace_device\n");
+ }
+ 
++void msm_gem_sync_cached(struct drm_gem_object *obj)
++{
++	struct msm_gem_object *msm_obj;
++	struct scatterlist *sg;
++	int i;
++
++	if (!obj)
++		return;
++
++	msm_obj = to_msm_bo(obj);
++	if (!(msm_obj->flags & MSM_BO_CACHED) || msm_obj->vram_node || !msm_obj->sgt)
++		return;
++
++	for_each_sg(msm_obj->sgt->sgl, sg, msm_obj->sgt->nents, i)
++		arch_sync_dma_for_device(sg_phys(sg), sg->length, DMA_TO_DEVICE);
++}
++
+ 
+ int msm_gem_mmap_obj(struct drm_gem_object *obj,
+ 		struct vm_area_struct *vma)
+@@ -225,10 +243,12 @@ int msm_gem_mmap_obj(struct drm_gem_object *obj,
+ 		 * address_space (so unmap_mapping_range does what we want,
+ 		 * in particular in the case of mmap'd dmabufs)
+ 		 */
+-		fput(vma->vm_file);
+-		get_file(obj->filp);
+-		vma->vm_pgoff = 0;
+-		vma->vm_file  = obj->filp;
++		if (obj->filp) {
++			fput(vma->vm_file);
++			get_file(obj->filp);
++			vma->vm_pgoff = 0;
++			vma->vm_file  = obj->filp;
++		}
+ 
+ 		vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
+ 	}
+@@ -685,7 +705,7 @@ int msm_gem_dumb_create(struct drm_file *file, struct drm_device *dev,
+ 	args->pitch = align_pitch(args->width, args->bpp);
+ 	args->size  = PAGE_ALIGN(args->pitch * args->height);
+ 	return msm_gem_new_handle(dev, file, args->size,
+-			MSM_BO_SCANOUT | MSM_BO_WC, &args->handle, "dumb");
++			MSM_BO_SCANOUT | MSM_BO_CACHED, &args->handle, "dumb");
+ }
+ 
+ int msm_gem_dumb_map_offset(struct drm_file *file, struct drm_device *dev,
+diff --git a/techpack/display/msm/sde/sde_encoder.c b/techpack/display/msm/sde/sde_encoder.c
+index f01cdbda34d1..b9fed57394a2 100755
+--- a/techpack/display/msm/sde/sde_encoder.c
++++ b/techpack/display/msm/sde/sde_encoder.c
+@@ -1733,6 +1733,13 @@ static void _sde_encoder_rc_restart_delayed(struct sde_encoder_virt *sde_enc,
+ 		idle_pc_duration = IDLE_POWERCOLLAPSE_DURATION;
+ 
+ 	priv = drm_enc->dev->dev_private;
++	if (!sde_enc->crtc ||
++		sde_enc->crtc->index >= ARRAY_SIZE(priv->disp_thread)) {
++		SDE_ERROR_ENC(sde_enc,
++			"skip delayed off work: invalid crtc (drm_enc->crtc=%pK)\n",
++			drm_enc->crtc);
++		return;
++	}
+ 	disp_thread = &priv->disp_thread[sde_enc->crtc->index];
+ 
+ 	kthread_mod_delayed_work(
+@@ -4356,6 +4363,12 @@ int sde_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc,
+ 	if (!sde_kms)
+ 		return -EINVAL;
+ 
++	if (!sde_enc->crtc) {
++		SDE_ERROR_ENC(sde_enc,
++			"skip kickoff: sde_enc->crtc is NULL (drm_enc->crtc=%pK)\n",
++			drm_enc->crtc);
++		return -EINVAL;
++	}
+ 	disp_info = &sde_enc->disp_info;
+ 	sde_crtc = to_sde_crtc(sde_enc->crtc);
+ 
+diff --git a/techpack/display/msm/sde/sde_plane.c b/techpack/display/msm/sde/sde_plane.c
+index 6085301c10d7..c29d7e8ac733 100755
+--- a/techpack/display/msm/sde/sde_plane.c
++++ b/techpack/display/msm/sde/sde_plane.c
+@@ -3633,6 +3633,11 @@ static void sde_plane_atomic_update(struct drm_plane *plane,
+ 		ret = sde_plane_sspp_atomic_update(plane, old_state);
+ 		/* atomic_check should have ensured that this doesn't fail */
+ 		WARN_ON(ret < 0);
++		if (!ret && state->fb) {
++			int i;
++			for (i = 0; i < state->fb->format->num_planes; i++)
++				msm_gem_sync_cached(state->fb->obj[i]);
++		}
+ 	}
+ }
+ 

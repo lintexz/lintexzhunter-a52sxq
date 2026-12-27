@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1-click Panic Wipe for KaliPro (a52sxq)
+# Usage: kalipro-panic-wipe [--dry-run|--force]
+# Without flags, asks confirmation via GTK4 dialog when run interactively.
+
+DRY_RUN=0
+FORCE=0
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) DRY_RUN=1 ;;
+        --force)   FORCE=1 ;;
+    esac
+done
+
+confirm_gui() {
+    runuser -u kali -- env \
+        XDG_RUNTIME_DIR=/run/user/1000 \
+        WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" \
+        GSK_RENDERER=cairo \
+        python3 - << 'PY'
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gtk
+
+confirmed = [False]
+app = Adw.Application(application_id="org.kalipro.panicconfirm")
+
+def on_activate(a):
+    win = Adw.ApplicationWindow(application=a, default_width=340, default_height=220)
+    win.set_title("Panic Wipe")
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin_top=24, margin_bottom=24, margin_start=20, margin_end=20)
+    lbl = Gtk.Label(label="Smazat veškerá uživatelská data,\nWi-Fi hesla, logy a vypnout telefon?")
+    lbl.set_wrap(True)
+    btn_wipe = Gtk.Button(label="VYMAZAT A VYPNOUT")
+    btn_wipe.add_css_class("destructive-action")
+    btn_cancel = Gtk.Button(label="Zrušit")
+
+    def do_wipe(_):
+        confirmed[0] = True
+        a.quit()
+    def do_cancel(_):
+        a.quit()
+
+    btn_wipe.connect("clicked", do_wipe)
+    btn_cancel.connect("clicked", do_cancel)
+    box.append(lbl)
+    box.append(btn_wipe)
+    box.append(btn_cancel)
+    win.set_content(box)
+    win.present()
+
+app.connect("activate", on_activate)
+app.run(None)
+sys.exit(0 if confirmed[0] else 1)
+PY
+}
+
+if [ "$FORCE" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+    confirm_gui || { echo "Zrušeno."; exit 0; }
+fi
+
+TARGETS=(
+    "/home/kali/Desktop"
+    "/home/kali/Documents"
+    "/home/kali/Downloads"
+    "/home/kali/Pictures"
+    "/home/kali/Videos"
+    "/home/kali/Music"
+    "/home/kali/.ssh"
+    "/home/kali/.mozilla"
+    "/home/kali/.cache"
+    "/home/kali/.bash_history"
+    "/home/kali/.zsh_history"
+    "/root/.ssh"
+    "/root/.bash_history"
+    "/root/.zsh_history"
+    "/etc/NetworkManager/system-connections"
+    "/etc/kalipro"
+    "/etc/geolocation"
+    "/var/log/journal"
+    "/var/log/kalipro-boot.log"
+    "/var/log/kalipro-initramfs.log"
+)
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    echo "=== DRY RUN: Would securely shred/remove ==="
+    for t in "${TARGETS[@]}"; do
+        [ -e "$t" ] && echo "  WOULD WIPE: $t"
+    done
+    echo "  WOULD RUN: sync; fstrim -av; poweroff -f"
+    exit 0
+fi
+
+# Stop network/services first
+systemctl stop tor NetworkManager phosh 2>/dev/null || true
+
+# Securely overwrite small secret files and remove directories
+for t in "${TARGETS[@]}"; do
+    if [ -f "$t" ]; then
+        shred -u -z -n 1 "$t" 2>/dev/null || rm -f "$t"
+    elif [ -d "$t" ]; then
+        find "$t" -type f -exec shred -u -z -n 1 {} + 2>/dev/null || true
+        rm -rf "$t"
+    fi
+done
+
+# Note: wipe LUKS header too if /etc/kalipro/luks_dev is ever configured
+if [ -f /etc/kalipro/luks_dev ]; then
+    LDEV=$(cat /etc/kalipro/luks_dev)
+    [ -b "$LDEV" ] && dd if=/dev/urandom of="$LDEV" bs=1M count=16 conv=fsync 2>/dev/null || true
+fi
+
+sync
+fstrim -av 2>/dev/null || true
+poweroff -f || echo o > /proc/sysrq-trigger
