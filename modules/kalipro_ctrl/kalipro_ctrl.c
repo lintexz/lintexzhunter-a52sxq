@@ -1,7 +1,8 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * kalipro_ctrl.c — Custom Netfilter & Privacy Control Kernel Module
  * Target: Samsung Galaxy A52s 5G (a52sxq, 5.4.302-KaliPro-a52sxq+)
+ * Built against: LineageOS/android_kernel_samsung_sm7325 (GPL-2.0-only)
  *
  * Exposes /proc/kalipro/ (root-only 0600):
  *   status   (RO) : live mode flags and dropped-packet counter

@@ -27,7 +27,21 @@ Native **Kali Linux NetHunter Pro + Phosh** running directly on the **Samsung Ga
 - Always back up `boot`, `vendor_boot`, `dtbo`, `efs`, `sec_efs`, `persist`, and `modemst*` before flashing anything to your device.
 - Never flash images built for `SM-A528B` (`a52sxq`) onto other variants.
 
-## Credits
+## License & Attribution
 
-- Base kernel: [LineageOS/android_kernel_samsung_sm7325](https://github.com/LineageOS/android_kernel_samsung_sm7325)
-- Rootfs: Kali Linux NetHunter Pro (`sc7280`)
+This repository uses **dual licensing** (`MIT` + `GPL-2.0-only`):
+
+| Path | License | Notes |
+| --- | --- | --- |
+| `kalipro_apps/`, `configs/`, `build_*.sh`, `prepare_overlay.sh` | [`MIT`](./LICENSE) | Original userspace apps, configs, and build scripts |
+| `patches/` | [`GPL-2.0-only`](./patches/LICENSE) | Patches derived from [`LineageOS/android_kernel_samsung_sm7325`](https://github.com/LineageOS/android_kernel_samsung_sm7325) (Linux 5.4 + Samsung Electronics open-source kernel) |
+| `modules/kalipro_ctrl/` | [`GPL-2.0-only`](./modules/kalipro_ctrl/LICENSE) | Out-of-tree Linux kernel module built against `LineageOS/android_kernel_samsung_sm7325` |
+
+### Upstream Credits
+
+- **Kernel base (required attribution):** [LineageOS/android_kernel_samsung_sm7325](https://github.com/LineageOS/android_kernel_samsung_sm7325) — maintained by the LineageOS contributors, based on the **Linux kernel** and **Samsung Electronics Co., Ltd.** open-source releases (all `GPL-2.0-only`).
+- **Rootfs (not included in this repository):** Kali Linux NetHunter Pro (`sc7280`) by Offensive Security / Kali Linux.
+
+### Disclaimer
+
+This is an independent community/hobby project and is **not affiliated with, endorsed by, or sponsored by LineageOS, Samsung Electronics, or Offensive Security / Kali Linux**. All trademarks belong to their respective owners. Software is provided **"AS IS"**, without warranty of any kind — use at your own risk.

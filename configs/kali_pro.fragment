@@ -1,5 +1,6 @@
+# SPDX-License-Identifier: MIT
 # Custom Kali Linux / NetHunter Pro Kernel Fragment for Samsung Galaxy A52s 5G (a52sxq)
-# Layered on top of vendor/lineage-a52sxq_defconfig
+# Layered on top of LineageOS/android_kernel_samsung_sm7325 (vendor/lineage-a52sxq_defconfig, GPL-2.0-only)
 
 # Branding
 CONFIG_LOCALVERSION="-KaliPro-a52sxq"
